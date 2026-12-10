@@ -148,6 +148,7 @@ route(/^#\/denah\/(\d+)$/, async (view, [fid]) => {
       <button class="tool" data-act="dup" title="Duplikat (Ctrl+D)" aria-label="Duplikat">${I('copy')}</button><button class="tool" data-act="del" title="Hapus (Del)" aria-label="Hapus">${I('trash')}</button><span class="sep"></span>
       <label class="tool" title="Gambar latar untuk dijiplak (scan denah lama)" aria-label="Gambar latar">${I('img')}<input type="file" accept="image/*" hidden id="bgFile"></label>
       <input type="range" min="0" max="1" step="0.05" value="${f.background_opacity}" id="bgOp" style="width:90px;min-height:0" title="Transparansi latar" aria-label="Transparansi latar">
+      <button class="tool" data-tool="bg" id="bgEditBtn" ${f.background_file_id ? '' : 'hidden'} title="Atur ukuran &amp; posisi gambar latar" aria-label="Atur gambar latar">${I('move')}</button>
       <button class="tool on" id="edgeSnapBtn" ${f.background_file_id ? '' : 'hidden'} title="Tempel ke tepi gambar latar saat menggambar" aria-label="Snap ke tepi gambar latar" aria-pressed="true">${I('magnet')}</button>
       <button class="btn sm ghost" data-act="size">Ukuran ${fmt.num(f.width)}×${fmt.num(f.height)} m</button>
       ${f.siblings.length > 1 ? `<button class="btn sm ghost" data-act="copy">Salin dari lantai…</button>` : ''}
@@ -158,14 +159,52 @@ route(/^#\/denah\/(\d+)$/, async (view, [fid]) => {
   const catOpts = cats.map(c => ({ value: c.id, label: c.name }));
   const init = (rooms) => {
     fp && fp.destroy();
-    fp = new FloorPlan($('#fpHost'), { mode: 'edit', width: f.width, height: f.height, grid: f.grid, rooms, categories: cats, bg: f.background_file_id ? API.file(f.background_file_id) : null, bgOpacity: f.background_opacity,
-      codePrefix: `${f.building_code}-${f.level}`, onSelect: (r, i) => side(r, i), onTool: t => setTool(t), onOpen: i => fp.select(i),
-      onChange: () => { $('#dirty').textContent = 'Ada perubahan belum disimpan'; localStorage.setItem(draftKey, JSON.stringify(fp.rooms)); } });
-    side(null, -1);
+    fp = new FloorPlan($('#fpHost'), { mode: 'edit', width: f.width, height: f.height, grid: f.grid, rooms, categories: cats, bg: f.background_file_id ? API.file(f.background_file_id) : null, bgOpacity: f.background_opacity, annotations: f.annotations,
+      codePrefix: `${f.building_code}-${f.level}`, onSelect: (r, i, sels) => side(r, i, sels), onTool: t => setTool(t), onOpen: i => fp.select(i),
+      onChange: () => { $('#dirty').textContent = 'Ada perubahan belum disimpan'; localStorage.setItem(draftKey, JSON.stringify(fp.rooms)); if (fp.tool === 'bg') side(null, -1, []); } });
+    side(null, -1, []);
   };
-  const setTool = t => { fp.setTool(t); $$('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t)); };
-  const side = (r, i) => {
+  const setTool = t => { fp.setTool(t); $$('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t)); side(fp.sel >= 0 ? fp.rooms[fp.sel] : null, fp.sel, [...fp.sels]); };
+  const side = (r, i, sels = []) => {
     const s = $('#fpSide');
+    if (fp && fp.tool === 'bg' && fp.o.bg) {
+      const br = fp.getBgRect();
+      s.innerHTML = `<div class="btn-row" style="justify-content:space-between;margin-bottom:12px"><h3>Atur gambar latar</h3><button class="btn sm primary" id="bgDone">Selesai</button></div>
+        <div class="btn-row" style="margin-bottom:12px">
+          <button class="btn sm" id="bgSmaller">Perkecil (-10%)</button>
+          <button class="btn sm" id="bgLarger">Perbesar (+10%)</button>
+          <button class="btn sm ghost" id="bgReset">Pas kanvas</button>
+        </div>
+        <div class="form-grid" style="grid-template-columns:repeat(2,1fr)">
+          ${[['x', 'Posisi X (m)'], ['y', 'Posisi Y (m)'], ['w', 'Lebar (m)'], ['h', 'Tinggi (m)']].map(([k, lbl]) => `<label class="field"><span>${lbl}</span><input type="number" step="${f.grid}" data-bggeo="${k}" value="${br[k]}"></label>`).join('')}
+        </div>
+        <p class="muted" style="font-size:12.5px;margin-top:12px">Seret gambar latar di kanvas untuk memindahkan, atau seret kotak sudut untuk memperbesar/mengecilkan secara proporsional (tahan Shift untuk ubah bebas). Klik <b>Simpan denah</b> agar posisi tersimpan.</p>`;
+      s.onclick = null;
+      $('#bgDone').onclick = () => setTool('select');
+      $('#bgSmaller').onclick = () => fp.scaleBg(0.9);
+      $('#bgLarger').onclick = () => fp.scaleBg(1.1);
+      $('#bgReset').onclick = () => fp.resetBg();
+      $$('[data-bggeo]', s).forEach(inp => inp.addEventListener('change', () => {
+        const k = inp.dataset.bggeo, cur = fp.getBgRect();
+        fp.bgRect = { ...cur, [k]: (k === 'w' || k === 'h') ? Math.max(1, Number(inp.value)) : Number(inp.value) };
+        fp.applyBg(); fp.changed();
+      }));
+      return;
+    }
+    if (sels && sels.length > 1) {
+      const picked = sels.map(idx => fp.rooms[idx]).filter(Boolean);
+      const area = picked.reduce((a, x) => a + FPG.area(FPG.pts(x.shape)), 0);
+      s.innerHTML = `<div class="btn-row" style="justify-content:space-between;margin-bottom:12px"><h3>${picked.length} ruang dipilih</h3><button class="btn sm ghost" id="deselAll">Batal pilih</button></div>
+        <p class="muted" style="margin-bottom:10px">Total luas: <b>${fmt.num(area, 1)} m²</b></p>
+        <div class="btn-row" style="margin-bottom:12px"><button class="btn sm" id="dupMany">${I('copy')} Duplikat semua</button><button class="btn sm danger" id="delMany">${I('trash')} Hapus semua</button></div>
+        <ul class="room-list">${picked.map(x => `<li><i class="dot" style="background:${fp.color(x)}"></i><b class="mono">${esc(x.code)}</b> <span style="flex:1">${esc(x.name)}</span><small>${fmt.num(FPG.area(FPG.pts(x.shape)), 1)} m²</small></li>`).join('')}</ul>
+        <p class="muted" style="font-size:12.5px;margin-top:12px">Seret salah satu ruang yang dipilih atau gunakan tombol panah (Shift ×5) untuk memindahkan semua ruang bersamaan.</p>`;
+      s.onclick = null;
+      $('#deselAll').onclick = () => fp.select(-1);
+      $('#dupMany').onclick = () => fp.duplicate();
+      $('#delMany').onclick = () => fp.remove();
+      return;
+    }
     if (!r) {
       const area = fp.rooms.reduce((a, x) => a + FPG.area(FPG.pts(x.shape)), 0);
       s.innerHTML = `<h3>${fp.rooms.length} ruang · ${fmt.num(area, 1)} m²</h3>
@@ -173,7 +212,7 @@ route(/^#\/denah\/(\d+)$/, async (view, [fid]) => {
         ${fp.unplaced.length ? `<p class="muted" style="margin-top:8px">${fp.unplaced.length} ruang terdaftar belum digambar.</p>` : ''}
         <div class="fp-legend" style="margin:12px 0">${cats.map(c => `<span><i class="dot" style="background:${c.color}"></i>${esc(c.name)}</span>`).join('')}</div>
         <ul class="room-list">${fp.rooms.map((x, k) => `<li data-pick="${k}"><i class="dot" style="background:${fp.color(x)}"></i><b class="mono">${esc(x.code)}</b> <span style="flex:1">${esc(x.name)}</span><small>${fmt.num(FPG.area(FPG.pts(x.shape)), 1)} m²</small></li>`).join('') || '<li class="muted" style="cursor:default">Belum ada ruang. Pilih alat Ruang persegi lalu seret di kanvas.</li>'}</ul>
-        <p class="muted" style="font-size:12.5px;margin-top:14px">Pintasan: V pilih · R persegi · P poligon · W isi otomatis dari gambar latar · H geser · Del hapus · Ctrl+D duplikat · panah geser 1 grid (Shift ×5) · roda tetikus zoom · Alt nonaktifkan snap.</p>`;
+        <p class="muted" style="font-size:12.5px;margin-top:14px">Pintasan: V pilih (seret kotak / Shift+klik untuk pilih banyak) · R persegi · P poligon · W isi otomatis dari gambar latar · H geser · Del hapus · Ctrl+A pilih semua · Ctrl+D duplikat · panah geser 1 grid (Shift ×5) · roda tetikus zoom · Alt nonaktifkan snap.</p>`;
       s.onclick = e => { const li = e.target.closest('[data-pick]'); if (li) fp.select(Number(li.dataset.pick)); };
       return;
     }
@@ -226,8 +265,8 @@ route(/^#\/denah\/(\d+)$/, async (view, [fid]) => {
     const file = e.target.files[0]; if (!file) return;
     const a = await API.upload(file, { entity_type: 'floor', entity_id: fid, doc_type: 'latar_denah' }).catch(UI.err); if (!a) return;
     await API.put('/floors/' + fid, { background_file_id: a.id }); f.background_file_id = a.id; fp.setFloor({ bg: API.file(a.id) });
-    $('#edgeSnapBtn').hidden = false; $('#wandBtn').hidden = false;
-    UI.toast('Gambar latar dipasang. Sesuaikan ukuran area gambar agar skala cocok.');
+    $('#edgeSnapBtn').hidden = false; $('#wandBtn').hidden = false; $('#bgEditBtn').hidden = false;
+    UI.toast('Gambar latar dipasang. Gunakan ikon Atur gambar latar untuk memperbesar/perkecil atau memindahkan gambar.');
   };
   $('#bgOp').oninput = e => fp.setFloor({ bgOpacity: e.target.value });
   $('#bgOp').onchange = e => API.put('/floors/' + fid, { background_opacity: Number(e.target.value) });
@@ -240,7 +279,7 @@ route(/^#\/denah\/(\d+)$/, async (view, [fid]) => {
       if (pl.deleted.length && !(await UI.confirm(`${pl.deleted.length} ruang akan dihapus permanen beserta jadwalnya. Lanjutkan?`, { danger: true, ok: 'Simpan & hapus' }))) return;
       await API.put(`/floors/${fid}/layout`, pl);
       localStorage.removeItem(draftKey); Ref.clear('rooms', 'myrooms', 'buildings');
-      const nf = await API.get('/floors/' + fid); const vb = fp.vb; init(nf.rooms); fp.vb = vb; fp.applyVB(); fp.dirty = false;
+      const nf = await API.get('/floors/' + fid); f.annotations = nf.annotations; const vb = fp.vb; init(nf.rooms); fp.vb = vb; fp.applyVB(); fp.dirty = false;
       $('#dirty').textContent = 'Tersimpan ' + fmt.time(new Date()); UI.toast('Denah disimpan');
     } catch (e) { UI.err(e); }
   };
